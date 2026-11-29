@@ -2,7 +2,6 @@ require('dotenv').config();
 const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
-const nodemailer = require('nodemailer');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { Org, User, Report } = require('./models');
 const { initialOrgs, initialUsers, initialReports } = require('./seedData');
@@ -11,24 +10,70 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-let mailTransporter = null;
-async function getTransporter() {
-  if (mailTransporter) return mailTransporter;
-  if (process.env.SMTP_USER && process.env.SMTP_PASS) {
-    mailTransporter = nodemailer.createTransport({
-      service: 'gmail',
-      auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
-    });
-  } else {
-    const testAccount = await nodemailer.createTestAccount();
-    mailTransporter = nodemailer.createTransport({
-      host: 'smtp.ethereal.email',
-      port: 587,
-      secure: false,
-      auth: { user: testAccount.user, pass: testAccount.pass }
-    });
+// Cached MongoDB connection for Vercel Serverless + Local execution
+let isConnected = false;
+async function connectDB() {
+  if (isConnected && mongoose.connection.readyState === 1) return;
+  await mongoose.connect(process.env.MONGO_URI);
+  isConnected = true;
+  console.log('Connected to MongoDB Atlas!');
+
+  const orgCount = await Org.countDocuments();
+  if (orgCount === 0) {
+    await Org.insertMany(initialOrgs);
+    await User.insertMany(initialUsers);
+    await Report.insertMany(initialReports());
+    console.log('Demo organizations, users, and reports seeded to MongoDB!');
   }
-  return mailTransporter;
+  for (const u of initialUsers) {
+    await User.updateOne({ email: u.email }, { $setOnInsert: u }, { upsert: true });
+  }
+}
+
+// Ensure DB is connected before any API route executes
+app.use('/api', async (req, res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    console.error('MongoDB connection error:', err);
+    res.status(500).json({ error: 'Database connection failed: ' + err.message });
+  }
+});
+
+// Send email via Resend HTTPS API (works on Vercel without blocked SMTP ports)
+async function sendAlertEmail(toList, subject, text) {
+  if (!process.env.RESEND_API_KEY) {
+    console.log('RESEND_API_KEY missing; skipping external email send.');
+    return;
+  }
+
+  // On Resend free tier without a custom domain, emails deliver to ALERT_EMAIL (your Resend signup Gmail)
+  const recipients = process.env.ALERT_EMAIL
+    ? [process.env.ALERT_EMAIL]
+    : toList.filter(e => e && !e.endsWith('@urbix.demo'));
+
+  if (!recipients.length) return;
+
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      from: 'Urbix AI Assistant <onboarding@resend.dev>',
+      to: recipients,
+      subject,
+      text
+    })
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`Resend API error (${response.status}): ${errText}`);
+  }
+  console.log(`AI Alert Email sent via Resend to: ${recipients.join(', ')}`);
 }
 
 const toTitleCase = str => (str || '').replace(/\b\w/g, c => c.toUpperCase());
@@ -62,13 +107,13 @@ Format it strictly like a formal official letter with:
 - Respectful salutation ("Respected ${adminName},")
 - Well-written formal paragraphs requesting inspection, technician assignment, and resolution (${slaText})
 - A neat summary block of the incident details:
-  * Ticket Reference: ${report.id}
-  * Department / Category: ${report.cat.toUpperCase()}
-  * Exact Location: ${loc}
-  * Priority Level: ${priorityLabel}
-  * Reported By: ${reporterName} (${report.by})
-  * Issue Title: ${report.title}
-  * Detailed Description: ${report.desc}
+  - Ticket Reference: ${report.id}
+  - Department / Category: ${report.cat.toUpperCase()}
+  - Exact Location: ${loc}
+  - Priority Level: ${priorityLabel}
+  - Reported By: ${reporterName} (${report.by})
+  - Issue Title: ${report.title}
+  - Detailed Description: ${report.desc}
 - Closing paragraph requesting status update on the Urbix Portal once resolved
 - Formal sign-off ("Yours faithfully, Urbix Automated Facility Management System, ${orgName}")
 
@@ -87,23 +132,7 @@ Return ONLY valid JSON: {"subject":"...","body":"..."}`;
   };
 }
 
-mongoose.connect(process.env.MONGO_URI)
-  .then(async () => {
-    console.log('Connected to MongoDB Atlas!');
-    const orgCount = await Org.countDocuments();
-    if (orgCount === 0) {
-      await Org.insertMany(initialOrgs);
-      await User.insertMany(initialUsers);
-      await Report.insertMany(initialReports());
-      console.log('Demo organizations, users, and reports seeded to MongoDB!');
-    }
-    for (const u of initialUsers) {
-      await User.updateOne({ email: u.email }, { $setOnInsert: u }, { upsert: true });
-    }
-  })
-  .catch(err => console.error('MongoDB connection error:', err));
-
-app.get('/', (req, res) => res.json({ status: 'Urbix MERN API running' }));
+app.get(['/', '/api'], (req, res) => res.json({ status: 'Urbix MERN API running' }));
 
 app.get('/api/orgs', async (req, res) => {
   const orgs = await Org.find({});
@@ -181,25 +210,16 @@ app.post('/api/reports', async (req, res) => {
     const targetAdmins = realAdmins.length ? realAdmins : admins;
 
     const primaryAdmin = targetAdmins[0] || { name: 'Facility Admin', email: 'admin@urbix.demo' };
-    const recipientEmails = targetAdmins.length
-      ? targetAdmins.map(a => a.email).join(', ')
-      : 'admin@urbix.demo';
+    const recipientEmailsList = targetAdmins.length
+      ? targetAdmins.map(a => a.email)
+      : ['admin@urbix.demo'];
+    const recipientEmails = process.env.ALERT_EMAIL || recipientEmailsList.join(', ');
 
     const draftReport = { ...req.body, id: newId, t: now };
     const emailDraft = await generateReportEmail(draftReport, org || { name: 'Facility' }, primaryAdmin);
 
-    let previewUrl = '';
     try {
-      const transporter = await getTransporter();
-      const info = await transporter.sendMail({
-        from: `"Urbix AI Assistant" <${process.env.SMTP_USER || 'noreply@urbix.app'}>`,
-        to: recipientEmails,
-        subject: emailDraft.subject,
-        text: emailDraft.body
-      });
-      previewUrl = nodemailer.getTestMessageUrl(info) || '';
-      console.log(`AI Alert Email sent to: ${recipientEmails}`);
-      if (previewUrl) console.log(`View Email Preview: ${previewUrl}`);
+      await sendAlertEmail(recipientEmailsList, emailDraft.subject, emailDraft.body);
     } catch (mailErr) {
       console.error('Email dispatch warning:', mailErr.message);
     }
@@ -213,7 +233,7 @@ app.post('/api/reports', async (req, res) => {
         to: recipientEmails,
         subject: emailDraft.subject,
         body: emailDraft.body,
-        previewUrl,
+        previewUrl: '',
         sentAt: now
       },
       hist: [{
@@ -296,5 +316,12 @@ app.post('/api/ai/analyze', async (req, res) => {
   });
 });
 
-const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => console.log(`Urbix server running on http://localhost:${PORT}`));
+// Start local server only when run directly (Vercel imports the exported app)
+if (require.main === module) {
+  const PORT = process.env.PORT || 5000;
+  connectDB().then(() => {
+    app.listen(PORT, () => console.log(`Urbix server running on http://localhost:${PORT}`));
+  });
+}
+
+module.exports = app;

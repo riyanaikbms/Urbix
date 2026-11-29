@@ -41,39 +41,39 @@ app.use('/api', async (req, res, next) => {
   }
 });
 
-// Send email via Resend HTTPS API (works on Vercel without blocked SMTP ports)
+// Send email via Brevo HTTPS API to each organization's real admin email(s)
 async function sendAlertEmail(toList, subject, text) {
-  if (!process.env.RESEND_API_KEY) {
-    console.log('RESEND_API_KEY missing; skipping external email send.');
+  if (!process.env.BREVO_API_KEY) {
+    console.log('BREVO_API_KEY missing; skipping external email send.');
     return;
   }
 
-  // On Resend free tier without a custom domain, emails deliver to ALERT_EMAIL (your Resend signup Gmail)
-  const recipients = process.env.ALERT_EMAIL
-    ? [process.env.ALERT_EMAIL]
-    : toList.filter(e => e && !e.endsWith('@urbix.demo'));
-
+  const recipients = toList.filter(e => e && !e.endsWith('@urbix.demo'));
   if (!recipients.length) return;
 
-  const response = await fetch('https://api.resend.com/emails', {
+  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST',
     headers: {
-      'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
-      'Content-Type': 'application/json'
+      'accept': 'application/json',
+      'api-key': process.env.BREVO_API_KEY,
+      'content-type': 'application/json'
     },
     body: JSON.stringify({
-      from: 'Urbix AI Assistant <onboarding@resend.dev>',
-      to: recipients,
+      sender: {
+        name: 'Urbix AI Assistant',
+        email: process.env.BREVO_SENDER_EMAIL
+      },
+      to: recipients.map(email => ({ email })),
       subject,
-      text
+      textContent: text
     })
   });
 
   if (!response.ok) {
     const errText = await response.text();
-    throw new Error(`Resend API error (${response.status}): ${errText}`);
+    throw new Error(`Brevo API error (${response.status}): ${errText}`);
   }
-  console.log(`AI Alert Email sent via Resend to: ${recipients.join(', ')}`);
+  console.log(`AI Alert Email sent via Brevo to: ${recipients.join(', ')}`);
 }
 
 const toTitleCase = str => (str || '').replace(/\b\w/g, c => c.toUpperCase());
@@ -213,7 +213,7 @@ app.post('/api/reports', async (req, res) => {
     const recipientEmailsList = targetAdmins.length
       ? targetAdmins.map(a => a.email)
       : ['admin@urbix.demo'];
-    const recipientEmails = process.env.ALERT_EMAIL || recipientEmailsList.join(', ');
+    const recipientEmails = recipientEmailsList.join(', ');
 
     const draftReport = { ...req.body, id: newId, t: now };
     const emailDraft = await generateReportEmail(draftReport, org || { name: 'Facility' }, primaryAdmin);

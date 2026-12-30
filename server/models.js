@@ -15,7 +15,8 @@ const UserSchema = new mongoose.Schema({
   pw: String,
   role: String,
   org: String,
-  room: String
+  room: String,
+  roomKind: { type: String, default: '' }
 });
 
 const ReportSchema = new mongoose.Schema({

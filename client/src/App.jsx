@@ -1,6 +1,7 @@
 import React, { useState, useEffect, createContext, useContext } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, Link, NavLink, useNavigate, useParams } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, Link, NavLink, useNavigate, useParams, useLocation, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
+import QRCode from 'qrcode';
 
 const API = import.meta.env.VITE_API_URL || '/api';
 const Ni = 36e5;
@@ -31,6 +32,23 @@ const Qa = ['Corridor', 'Washroom', 'Canteen or mess', 'Lift or stairs', 'Recept
 const jn = ['Reported', 'Assigned', 'In progress', 'Fixed', 'Closed'];
 const Po = { occupied: 'Occupied', vacant: 'Vacant', maint: 'Under maintenance' };
 
+const ROOM_LIMITS = {
+  hostel: 4,
+  college: 60,
+  apartment: 10,
+  office: 4,
+  hospital: { ward: 10, room: 2 }
+};
+const getRoomLimit = (orgType, roomKind) => {
+  if (orgType === 'hospital') return ROOM_LIMITS.hospital[roomKind === 'ward' ? 'ward' : 'room'];
+  return ROOM_LIMITS[orgType] || 0;
+};
+const getUnitLabel = (orgType, roomKind) => {
+  if (orgType === 'hospital') return roomKind === 'ward' ? 'Ward' : 'Room';
+  if (orgType === 'apartment') return 'Flat';
+  if (orgType === 'office') return 'Cabin';
+  return 'Room';
+};
 const getAllowedCats = org => Object.keys(Qe).filter(k => !qe[org.type].skip.includes(k));
 const normName = s => (s || '').trim().replace(/\s+/g, ' ').toLowerCase();
 const roomNum = (f, r) => String(f * 100 + r);
@@ -43,6 +61,13 @@ const timeAgo = t => {
   return h < 24 ? h + ' h ago' : Math.floor(h / 24) + ' d ago';
 };
 const fmtDate = t => new Date(t).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+const fmtDuration = ms => {
+  const mins = Math.round(ms / 6e4);
+  if (mins < 60) return `${Math.max(mins, 1)} min`;
+  const hrs = ms / Ni;
+  if (hrs < 24) return `${hrs.toFixed(1).replace(/\.0$/, '')} h`;
+  return `${(hrs / 24).toFixed(1).replace(/\.0$/, '')} d`;
+};
 const isOverdue = r => r.status < 3 && Date.now() - r.t > (r.urgent ? 6 : 48) * Ni;
 
 const AppCtx = createContext(null);
@@ -54,6 +79,7 @@ function AppProvider({ children }) {
     try { return JSON.parse(localStorage.getItem('urbix_user')); } catch { return null; }
   });
   const [reports, setReports] = useState([]);
+  const [reportsLoadedFor, setReportsLoadedFor] = useState(null);
   const [toast, setToast] = useState('');
 
   useEffect(() => {
@@ -64,7 +90,15 @@ function AppProvider({ children }) {
     if (!user) { setReports([]); return; }
     localStorage.setItem('urbix_user', JSON.stringify(user));
     const fetchReports = () => {
-      axios.get(`${API}/reports/${user.org}`).then(res => setReports(res.data)).catch(console.error);
+      axios.get(`${API}/reports/${user.org}`)
+        .then(res => {
+          setReports(res.data);
+          setReportsLoadedFor(user.org);
+        })
+        .catch(err => {
+          console.error(err);
+          setReportsLoadedFor(user.org);
+        });
     };
     fetchReports();
     const id = setInterval(fetchReports, 15000);
@@ -80,6 +114,7 @@ function AppProvider({ children }) {
   const org = user && orgs.find(o => o.id === user.org) || null;
   const staff = user?.role === 'staff';
   const list = user ? reports : [];
+  const reportsLoaded = !!(user && reportsLoadedFor === user.org);
 
   const login = async (email, pw) => {
     try {
@@ -96,14 +131,18 @@ function AppProvider({ children }) {
       const res = await axios.post(`${API}/auth/signup`, payload);
       setOrgs(res.data.orgs);
       setUser(res.data.user);
-      return '';
+      return null;
     } catch (err) {
-      return err.response?.data?.error || 'Signup failed';
+      return {
+        field: err.response?.data?.field || 'email',
+        error: err.response?.data?.error || 'Signup failed'
+      };
     }
   };
 
   const logout = () => {
     localStorage.removeItem('urbix_user');
+    setReportsLoadedFor(null);
     setUser(null);
   };
 
@@ -159,7 +198,7 @@ function AppProvider({ children }) {
   };
 
   return (
-    <AppCtx.Provider value={{ orgs, user, org, staff, list, toast, login, signup, logout, addReport, vote, setStatus, confirmFix, setOcc }}>
+    <AppCtx.Provider value={{ orgs, user, org, staff, list, reportsLoaded, toast, login, signup, logout, addReport, vote, setStatus, confirmFix, setOcc }}>
       {children}
     </AppCtx.Provider>
   );
@@ -189,18 +228,43 @@ const DEMOS = [
 
 function AuthPage() {
   const { user, orgs, login, signup } = useApp();
+  const location = useLocation();
   const [tab, setTab] = useState('in');
-  const [f, setF] = useState({ name: '', email: '', pw: '', role: 'occupant', type: 'hostel', spaceName: '', floors: '4', rooms: '8', room: '' });
+  const [f, setF] = useState({ name: '', email: '', pw: '', role: 'occupant', type: 'hostel', spaceName: '', floors: '4', rooms: '8', room: '', roomKind: 'room' });
   const [err, setErr] = useState({});
+  const [roomInfo, setRoomInfo] = useState({ orgId: '', counts: {}, kinds: {} });
 
-  if (user) return <Navigate to="/" replace />;
-
-  const set = k => e => setF({ ...f, [k]: e.target.value });
   const g = f.spaceName.trim().replace(/\s+/g, ' ');
   const foundOrg = orgs.find(o => normName(o.name) === g.toLowerCase());
   const w = foundOrg ? foundOrg.type : f.type;
   const p = qe[w].noun;
-  const d = qe[w].unit;
+  const d = getUnitLabel(w, f.roomKind);
+  const foundOrgId = foundOrg?.id || '';
+
+  useEffect(() => {
+    if (tab !== 'up' || f.role !== 'occupant' || !foundOrgId) return;
+    let active = true;
+    axios.get(`${API}/orgs/${foundOrgId}/rooms`)
+      .then(res => { if (active) setRoomInfo({ orgId: foundOrgId, counts: res.data.counts || {}, kinds: res.data.kinds || {} }); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [tab, f.role, foundOrgId]);
+
+  const from = location.state?.from;
+  const nextPath = (typeof from === 'string' && from.startsWith('/') && !from.startsWith('//')) ? from : '/';
+  if (user) return <Navigate to={nextPath} replace />;
+
+  const set = k => e => setF({ ...f, [k]: e.target.value });
+  const cleanRoom = f.room.trim().replace(/\s+/g, ' ');
+  const currentInfo = roomInfo.orgId === foundOrgId ? roomInfo : { counts: {}, kinds: {} };
+  const occupiedInRoom = (foundOrg && cleanRoom) ? (currentInfo.counts[cleanRoom] || 0) : 0;
+  const effectiveKind = (w === 'hospital' && currentInfo.kinds[cleanRoom] === 'room') ? 'room' : f.roomKind;
+  const maxCap = getRoomLimit(w, effectiveKind);
+  const unitLabel = getUnitLabel(w, effectiveKind);
+  const roomFull = !!(foundOrg && f.role === 'occupant' && cleanRoom && maxCap && occupiedInRoom >= maxCap);
+  const roomFullMsg = roomFull
+    ? `${unitLabel} ${cleanRoom} is full (${occupiedInRoom}/${maxCap}). Please choose another ${unitLabel.toLowerCase()}.`
+    : '';
 
   const submit = async e => {
     e.preventDefault();
@@ -217,9 +281,16 @@ function AuthPage() {
       if (!/^\S+@\S+\.\S+$/.test(em)) errs.email = 'Enter a valid email address.';
       if (f.pw.length < 6) errs.pw = 'Use at least 6 characters.';
       if (g.length < 3) errs.spaceName = `Enter the name of your ${p}.`;
+      if (!foundOrg) {
+        const fl = Number(f.floors);
+        const rm = Number(f.rooms);
+        if (!Number.isInteger(fl) || fl < 1 || fl > 20) errs.floors = 'Enter a whole number of floors from 1 to 20.';
+        if (!Number.isInteger(rm) || rm < 1 || rm > 50) errs.rooms = 'Enter a whole number of rooms per floor from 1 to 50.';
+      }
+      if (roomFull) errs.room = roomFullMsg;
       if (!Object.keys(errs).length) {
-        const msg = await signup({ ...f, orgId: foundOrg?.id, type: w });
-        if (msg) errs.email = msg;
+        const res = await signup({ ...f, orgId: foundOrg?.id, type: w });
+        if (res?.error) errs[res.field || 'email'] = res.error;
       }
     }
     setErr(errs);
@@ -269,16 +340,27 @@ function AuthPage() {
                 </label>
                 {!foundOrg && (
                   <>
-                    <label>Number of floors<input type="number" value={f.floors} onChange={set('floors')} /></label>
-                    <label>Rooms per floor<input type="number" value={f.rooms} onChange={set('rooms')} /></label>
+                    <label>Number of floors<input type="number" min={1} max={20} value={f.floors} onChange={set('floors')} /><span className="err">{err.floors}</span></label>
+                    <label>Rooms per floor<input type="number" min={1} max={50} value={f.rooms} onChange={set('rooms')} /><span className="err">{err.rooms}</span></label>
                   </>
                 )}
                 {f.role === 'occupant' && (
-                  <label>Your {d.toLowerCase()} number (optional)<input value={f.room} onChange={set('room')} placeholder="For example 304" /></label>
+                  <>
+                    {w === 'hospital' && (
+                      <div className="seg">
+                        <button type="button" aria-pressed={f.roomKind === 'room'} onClick={() => { setF({ ...f, roomKind: 'room' }); setErr({ ...err, room: '' }); }}>Private room (max 2)</button>
+                        <button type="button" aria-pressed={f.roomKind === 'ward'} onClick={() => { setF({ ...f, roomKind: 'ward' }); setErr({ ...err, room: '' }); }}>Ward (max 10)</button>
+                      </div>
+                    )}
+                    <label>Your {d.toLowerCase()} number (optional, max {getRoomLimit(w, f.roomKind)})
+                      <input value={f.room} onChange={e => { setF({ ...f, room: e.target.value }); setErr({ ...err, room: '' }); }} placeholder="For example 304" />
+                      <span className="err">{err.room || roomFullMsg}</span>
+                    </label>
+                  </>
                 )}
               </>
             )}
-            <button className="btn p" style={{ width: '100%' }}>{tab === 'in' ? 'Sign in' : 'Create account'}</button>
+            <button className="btn p" style={{ width: '100%' }} disabled={tab === 'up' && roomFull}>{tab === 'in' ? 'Sign in' : 'Create account'}</button>
             {tab === 'in' && (
               <p className="demo">
                 Demo accounts (password <code>urbix123</code>):{' '}
@@ -301,7 +383,7 @@ function VoteBtn({ r }) {
   const { user, vote } = useApp();
   const on = r.voters.includes(user.email);
   return (
-    <button className={`vote${on ? ' on' : ''}`} onClick={() => vote(r.id)} aria-pressed={on}>
+    <button type="button" className={`vote${on ? ' on' : ''}`} onClick={() => vote(r.id)} aria-pressed={on}>
       <i className="ar" />{on ? 'You too' : 'Me too'} · {r.voters.length}
     </button>
   );
@@ -347,6 +429,22 @@ function OverviewPage() {
       ['Overdue or urgent', open.filter(r => isOverdue(r) || r.urgent).length],
       ['Awaiting confirmation', count(3)]
     ];
+    const totalReports = list.length;
+    const fixedReports = list.filter(r => r.status === 3 || r.status === 4).length;
+    const fixedPct = totalReports ? `${Math.round((fixedReports / totalReports) * 100)}%` : 'No data yet';
+    const catCounts = Object.entries(
+      list.reduce((acc, r) => { acc[r.cat] = (acc[r.cat] || 0) + 1; return acc; }, {})
+    ).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const maxCat = Math.max(1, ...catCounts.map(x => x[1]));
+    const fixDurations = list
+      .map(r => {
+        const fixedEntry = (r.hist || []).find(h => h.s === 3);
+        return fixedEntry && fixedEntry.t >= r.t ? fixedEntry.t - r.t : null;
+      })
+      .filter(ms => ms !== null);
+    const avgFixText = fixDurations.length
+      ? fmtDuration(fixDurations.reduce((a, b) => a + b, 0) / fixDurations.length)
+      : 'No data yet';
     return (
       <>
         <div className="ph">
@@ -373,6 +471,25 @@ function OverviewPage() {
             ))}
           </section>
         </div>
+        <section style={{ marginTop: 28 }}>
+          <h2>Statistics</h2>
+          <div className="figs" style={{ borderTop: 0, marginBottom: 20 }}>
+            <div><b>{totalReports}</b><span>Total reports</span></div>
+            <div><b>{fixedReports}</b><span>Fixed reports</span></div>
+            <div><b>{fixedPct}</b><span>Percentage fixed</span></div>
+            <div><b>{avgFixText}</b><span>Average fix time</span></div>
+          </div>
+          <h2>Top 5 categories</h2>
+          {catCounts.length ? catCounts.map(([k, c]) => (
+            <div className="row" key={k}>
+              <div style={{ flex: 1 }}>
+                <span>{Qe[k]?.[0] || k}</span>
+                <div className="bar2"><i style={{ width: `${(c / maxCat) * 100}%` }} /></div>
+              </div>
+              <b>{c}</b>
+            </div>
+          )) : <p className="empty">No data yet</p>}
+        </section>
       </>
     );
   }
@@ -408,25 +525,41 @@ function OverviewPage() {
 }
 
 function ReportPage() {
-  const { user, org, staff, addReport } = useApp();
+  const { user, org, staff, list, addReport } = useApp();
+  const [searchParams] = useSearchParams();
   if (staff) return <Navigate to="/" replace />;
   if (!org) return null;
-  return <ReportForm key={org.id} user={user} org={org} addReport={addReport} />;
+  const qpFloor = searchParams.get('floor') || '';
+  const qpRoom = searchParams.get('room') || '';
+  return <ReportForm key={`${org.id}-${qpFloor}-${qpRoom}`} user={user} org={org} list={list} addReport={addReport} qpFloor={qpFloor} qpRoom={qpRoom} />;
 }
 
-function ReportForm({ user, org, addReport }) {
+function ReportForm({ user, org, list, addReport, qpFloor, qpRoom }) {
   const nav = useNavigate();
   const unit = qe[org.type].unit;
-  const fl = user.room ? Math.floor(+user.room / 100) : 0;
-  const validRoom = fl >= 1 && fl <= org.floors && floorRooms(org, fl).includes(user.room);
+  const userFl = user.room ? Math.floor(+user.room / 100) : 0;
+  const validUserRoom = userFl >= 1 && userFl <= org.floors && floorRooms(org, userFl).includes(user.room);
+  const parsedFl = Number(qpFloor);
+  const validQpFloor = qpFloor !== '' && Number.isInteger(parsedFl) && parsedFl >= 1 && parsedFl <= org.floors;
+  const initFloor = validQpFloor ? parsedFl : (validUserRoom ? userFl : 1);
+  const cleanQpRoom = qpRoom.trim();
+  const validQpRoom = !!(cleanQpRoom && floorRooms(org, initFloor).includes(cleanQpRoom));
+  const initRoom = validQpRoom ? cleanQpRoom : (validUserRoom && initFloor === userFl ? user.room : roomNum(initFloor, 1));
   const [f, setF] = useState({
     cat: getAllowedCats(org)[0], title: '', desc: '',
-    floor: validRoom ? fl : 1,
-    mode: 'room', room: validRoom ? user.room : roomNum(1, 1), area: Qa[0], urgent: false
+    floor: initFloor,
+    mode: 'room', room: initRoom, area: Qa[0], urgent: false
   });
   const [err, setErr] = useState({});
   const [aiNote, setAiNote] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
+
+  const similar = list.filter(r =>
+    r.status < 3 &&
+    r.floor === f.floor &&
+    r.cat === f.cat &&
+    (f.mode === 'room' ? (!r.common && r.room === f.room) : (r.common && r.area === f.area))
+  );
 
   const set = k => e => setF({ ...f, [k]: e.target.value });
 
@@ -493,6 +626,20 @@ function ReportForm({ user, org, addReport }) {
             <label>Common area<select value={f.area} onChange={set('area')}>{Qa.map(a => <option key={a}>{a}</option>)}</select></label>
           )}
           <label className="chk"><input type="checkbox" checked={f.urgent} onChange={e => setF({ ...f, urgent: e.target.checked })} />Mark as urgent (health or safety is affected)</label>
+          {similar.length > 0 && (
+            <div className="note" style={{ marginTop: 14, marginBottom: 0 }}>
+              <b>Already reported? Upvote instead</b>
+              {similar.map(r => (
+                <div className="row" key={r.id} style={{ padding: '8px 0 0', border: 0, alignItems: 'center' }}>
+                  <div className="rm">
+                    <span className="id">{r.id}</span>
+                    <Link className="rt" to={`/issues/${r.id}`}>{r.title}</Link>
+                  </div>
+                  <VoteBtn r={r} />
+                </div>
+              ))}
+            </div>
+          )}
           <button className="btn p" style={{ marginTop: 14 }}>Submit report</button>
         </form>
         <aside>
@@ -558,13 +705,13 @@ function IssuesPage() {
 
 function IssueDetailPage() {
   const { id } = useParams();
-  const { user, org, staff, list, setStatus, confirmFix } = useApp();
+  const { user, org, staff, list, reportsLoaded, setStatus, confirmFix } = useApp();
   const [st, setSt] = useState(null);
   const [asg, setAsg] = useState('');
   const [note, setNote] = useState('');
 
   const r = list.find(x => x.id === id);
-  if (!org) return null;
+  if (!org || !reportsLoaded) return <p className="empty">Loading...</p>;
   if (!r) return <p className="empty">Report not found. <Link to="/">Back to overview</Link></p>;
 
   const mine = r.by === user.email;
@@ -679,8 +826,22 @@ function FloorPage() {
   const { org, staff, list, setOcc } = useApp();
   const [fl, setFl] = useState(1);
   const [sel, setSel] = useState(null);
+  const [qr, setQr] = useState({ url: '', src: '' });
+
+  const qrUrl = sel ? `${window.location.origin}/report?floor=${fl}&room=${encodeURIComponent(sel)}` : '';
+  useEffect(() => {
+    if (!staff || !qrUrl) return;
+    let active = true;
+    QRCode.toDataURL(qrUrl, { width: 240, margin: 1 })
+      .then(src => { if (active) setQr({ url: qrUrl, src }); })
+      .catch(console.error);
+    return () => { active = false; };
+  }, [staff, qrUrl]);
+
   if (!staff) return <Navigate to="/" replace />;
   if (!org) return null;
+
+  const qrImg = qr.url === qrUrl ? qr.src : '';
 
   const unit = qe[org.type].unit;
   const open = list.filter(r => r.status < 3);
@@ -718,6 +879,14 @@ function FloorPage() {
         <section>
           <h2>{unit} {sel}</h2>
           <label style={{ marginTop: 12, maxWidth: 260 }}>Occupancy<select value={getOcc(sel)} onChange={e => setOcc(sel, e.target.value)}>{Object.entries(Po).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+          <div className="qr-box qr-print">
+            {qrImg && <img className="qr-img" src={qrImg} alt={`QR code for ${unit} ${sel}`} width={120} height={120} />}
+            <div className="qr-label">{unit} {sel}</div>
+            <div className="no-print">
+              <div className="sub">Scan to report an issue for {unit} {sel}</div>
+              <button type="button" className="btn" style={{ marginTop: 8 }} onClick={() => window.print()} disabled={!qrImg}>Print</button>
+            </div>
+          </div>
           {roomReports.length ? roomReports.map(r => <IssueRow key={r.id} r={r} />) : <p className="empty">No reports for this {unit.toLowerCase()}.</p>}
         </section>
       ) : (
@@ -732,7 +901,8 @@ function FloorPage() {
 
 function Layout({ children }) {
   const { user, org, staff, logout, toast } = useApp();
-  if (!user) return <Navigate to="/login" replace />;
+  const location = useLocation();
+  if (!user) return <Navigate to="/login" state={{ from: location.pathname + location.search }} replace />;
   return (
     <>
       <header className="top">

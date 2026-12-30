@@ -18,6 +18,23 @@ const safeUser = u => {
   delete obj.pw;
   return obj;
 };
+const ROOM_LIMITS = {
+  hostel: 4,
+  college: 60,
+  apartment: 10,
+  office: 4,
+  hospital: { ward: 10, room: 2 }
+};
+const getRoomLimit = (orgType, roomKind) => {
+  if (orgType === 'hospital') return ROOM_LIMITS.hospital[roomKind === 'ward' ? 'ward' : 'room'];
+  return ROOM_LIMITS[orgType] || 0;
+};
+const getUnitLabel = (orgType, roomKind) => {
+  if (orgType === 'hospital') return roomKind === 'ward' ? 'Ward' : 'Room';
+  if (orgType === 'apartment') return 'Flat';
+  if (orgType === 'office') return 'Cabin';
+  return 'Room';
+};
 
 // Cached MongoDB connection for Vercel Serverless + Local execution
 let isConnected = false;
@@ -162,6 +179,23 @@ app.get('/api/orgs', async (req, res) => {
   res.json(orgs);
 });
 
+app.get('/api/orgs/:id/rooms', async (req, res) => {
+  const users = await User.find(
+    { org: req.params.id, role: 'occupant', room: { $exists: true, $ne: '' } },
+    { room: 1, roomKind: 1 }
+  );
+  const counts = {};
+  const kinds = {};
+  for (const u of users) {
+    const rm = (u.room || '').trim();
+    if (!rm) continue;
+    counts[rm] = (counts[rm] || 0) + 1;
+    if (u.roomKind === 'room') kinds[rm] = 'room';
+    else if (!kinds[rm] && u.roomKind) kinds[rm] = u.roomKind;
+  }
+  res.json({ counts, kinds });
+});
+
 app.put('/api/orgs/:id/occ', async (req, res) => {
   const { room, status } = req.body;
   const org = await Org.findOne({ id: req.params.id });
@@ -197,7 +231,7 @@ app.post('/api/auth/login', async (req, res) => {
 
 app.post('/api/auth/signup', async (req, res) => {
   try {
-    const { name, email, pw, role, type, spaceName, floors, rooms, room, orgId } = req.body;
+    const { name, email, pw, role, type, spaceName, floors, rooms, room, roomKind, orgId } = req.body;
     const cleanEmail = (email || '').trim().toLowerCase();
     if (!cleanEmail || !pw || pw.length < 6) {
       return res.status(400).json({ error: 'Enter a valid email and a password of at least 6 characters.' });
@@ -214,18 +248,51 @@ app.post('/api/auth/signup', async (req, res) => {
       targetOrg = allOrgs.find(o => normName(o.name) === normSpace) || null;
     }
 
+    const finalOrgType = targetOrg ? targetOrg.type : type;
+    const cleanRoom = role === 'occupant' ? (room || '').trim().replace(/\s+/g, ' ') : '';
+    const cleanRoomKind = (role === 'occupant' && finalOrgType === 'hospital')
+      ? (roomKind === 'ward' ? 'ward' : 'room')
+      : '';
+
+    if (targetOrg && role === 'occupant' && cleanRoom) {
+      const existingInRoom = await User.find(
+        { org: targetOrg.id, role: 'occupant', room: cleanRoom },
+        { roomKind: 1 }
+      );
+      const occupiedCount = existingInRoom.length;
+      const effectiveKind = (finalOrgType === 'hospital' && existingInRoom.some(u => u.roomKind === 'room'))
+        ? 'room'
+        : cleanRoomKind;
+      const maxCap = getRoomLimit(finalOrgType, effectiveKind);
+      if (maxCap && occupiedCount >= maxCap) {
+        const unitLabel = getUnitLabel(finalOrgType, effectiveKind);
+        return res.status(400).json({
+          field: 'room',
+          error: `${unitLabel} ${cleanRoom} is full (${occupiedCount}/${maxCap}). Please choose another ${unitLabel.toLowerCase()}.`
+        });
+      }
+    }
+
     let finalOrgId = targetOrg ? targetOrg.id : '';
     if (!finalOrgId) {
       if (cleanSpaceName.length < 3) {
         return res.status(400).json({ error: 'Enter a valid organization name.' });
+      }
+      const fl = Number(floors);
+      const rm = Number(rooms);
+      if (!Number.isInteger(fl) || fl < 1 || fl > 20) {
+        return res.status(400).json({ field: 'floors', error: 'Number of floors must be a whole number from 1 to 20.' });
+      }
+      if (!Number.isInteger(rm) || rm < 1 || rm > 50) {
+        return res.status(400).json({ field: 'rooms', error: 'Rooms per floor must be a whole number from 1 to 50.' });
       }
       finalOrgId = 'o' + Date.now();
       await Org.create({
         id: finalOrgId,
         name: cleanSpaceName,
         type,
-        floors: Number(floors) || 4,
-        rooms: Number(rooms) || 8,
+        floors: fl,
+        rooms: rm,
         occ: {}
       });
     }
@@ -237,7 +304,8 @@ app.post('/api/auth/signup', async (req, res) => {
       pw: hashedPw,
       role,
       org: finalOrgId,
-      room: role === 'occupant' ? (room || '').trim() : ''
+      room: cleanRoom,
+      roomKind: cleanRoomKind
     });
 
     const orgs = await Org.find({});

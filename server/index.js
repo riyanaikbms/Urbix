@@ -322,6 +322,17 @@ app.get('/api/reports/:orgId', async (req, res) => {
 
 app.post('/api/reports', async (req, res) => {
   try {
+    const reporterEmail = (req.body.by || '').trim().toLowerCase();
+    const reporter = reporterEmail ? await User.findOne({ email: reporterEmail }) : null;
+    const isCommon = !!req.body.common;
+    const reportRoom = (req.body.room || '').trim().replace(/\s+/g, ' ');
+    const userRoom = (reporter?.room || '').trim().replace(/\s+/g, ' ');
+    if (reporter && reporter.role === 'occupant' && userRoom && !isCommon && reportRoom !== userRoom) {
+      return res.status(403).json({
+        error: `You are registered to room ${userRoom}. You can only report issues for room ${userRoom} or common areas.`
+      });
+    }
+
     const all = await Report.find({});
     const maxNum = Math.max(1000, ...all.map(r => Number(r.id.slice(3)) || 1000));
     const newId = 'UX-' + (maxNum + 1);
@@ -377,14 +388,22 @@ app.post('/api/reports', async (req, res) => {
 });
 
 app.put('/api/reports/:id/vote', async (req, res) => {
-  const { email } = req.body;
-  const rep = await Report.findOne({ id: req.params.id });
-  if (!rep) return res.status(404).json({ error: 'Not found' });
-  rep.voters = rep.voters.includes(email)
-    ? rep.voters.filter(v => v !== email)
-    : [...rep.voters, email];
-  await rep.save();
-  res.json(rep);
+  try {
+    const cleanEmail = (req.body.email || '').trim().toLowerCase();
+    if (!cleanEmail) return res.status(400).json({ error: 'Email is required to vote.' });
+    const rep = await Report.findOne({ id: req.params.id });
+    if (!rep) return res.status(404).json({ error: 'Not found' });
+    if ((rep.by || '').trim().toLowerCase() === cleanEmail) {
+      return res.status(400).json({ error: 'You cannot upvote your own report.' });
+    }
+    rep.voters = rep.voters.some(v => v.toLowerCase() === cleanEmail)
+      ? rep.voters.filter(v => v.toLowerCase() !== cleanEmail)
+      : [...rep.voters, cleanEmail];
+    await rep.save();
+    res.json(rep);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.put('/api/reports/:id/status', async (req, res) => {

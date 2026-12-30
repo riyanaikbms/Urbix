@@ -381,7 +381,16 @@ const UrgentBadge = () => <span className="urg">Urgent</span>;
 
 function VoteBtn({ r }) {
   const { user, vote } = useApp();
-  const on = r.voters.includes(user.email);
+  const myEmail = (user?.email || '').trim().toLowerCase();
+  const isMine = (r.by || '').trim().toLowerCase() === myEmail;
+  const on = r.voters.some(v => v.toLowerCase() === myEmail);
+  if (isMine) {
+    return (
+      <span className="vote" style={{ opacity: 0.65, cursor: 'default' }} title="You cannot upvote your own report">
+        <i className="ar" />{r.voters.length}
+      </span>
+    );
+  }
   return (
     <button type="button" className={`vote${on ? ' on' : ''}`} onClick={() => vote(r.id)} aria-pressed={on}>
       <i className="ar" />{on ? 'You too' : 'Me too'} · {r.voters.length}
@@ -554,6 +563,12 @@ function ReportForm({ user, org, list, addReport, qpFloor, qpRoom }) {
   const [aiNote, setAiNote] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
 
+  const userRoom = (user.room || '').trim().replace(/\s+/g, ' ');
+  const isOtherRoom = !!(userRoom && f.mode === 'room' && f.room !== userRoom);
+  const otherRoomMsg = isOtherRoom
+    ? `You are registered to ${unit.toLowerCase()} ${userRoom}. You can only report issues for ${unit.toLowerCase()} ${userRoom} or a common area.`
+    : '';
+
   const similar = list.filter(r =>
     r.status < 3 &&
     r.floor === f.floor &&
@@ -586,6 +601,7 @@ function ReportForm({ user, org, list, addReport, qpFloor, qpRoom }) {
     const errs = {};
     if (f.title.trim().length < 5) errs.title = 'Enter a title of at least 5 characters.';
     if (f.desc.trim().length < 15) errs.desc = 'Describe the issue in at least 15 characters.';
+    if (isOtherRoom) errs.room = otherRoomMsg;
     setErr(errs);
     if (Object.keys(errs).length) return;
     const id = await addReport({
@@ -617,11 +633,19 @@ function ReportForm({ user, org, list, addReport, qpFloor, qpRoom }) {
             </select>
           </label>
           <div className="seg">
-            <button type="button" aria-pressed={f.mode === 'room'} onClick={() => setF({ ...f, mode: 'room' })}>A specific {unit.toLowerCase()}</button>
+            <button type="button" aria-pressed={f.mode === 'room'} onClick={() => setF(validUserRoom ? { ...f, mode: 'room', floor: userFl, room: userRoom } : { ...f, mode: 'room' })}>A specific {unit.toLowerCase()}</button>
             <button type="button" aria-pressed={f.mode === 'area'} onClick={() => setF({ ...f, mode: 'area' })}>A common area</button>
           </div>
           {f.mode === 'room' ? (
-            <label>{unit} number<select value={f.room} onChange={set('room')}>{floorRooms(org, f.floor).map(r => <option key={r}>{r}</option>)}</select></label>
+            <label>{unit} number
+              <select value={f.room} onChange={set('room')}>{floorRooms(org, f.floor).map(r => <option key={r}>{r}</option>)}</select>
+              {(err.room || otherRoomMsg) && <span className="err">{err.room || otherRoomMsg}</span>}
+              {isOtherRoom && validUserRoom && (
+                <button type="button" className="lnk" style={{ fontSize: 13, marginTop: 4 }} onClick={() => setF({ ...f, floor: userFl, room: userRoom })}>
+                  Switch to my {unit.toLowerCase()} ({userRoom})
+                </button>
+              )}
+            </label>
           ) : (
             <label>Common area<select value={f.area} onChange={set('area')}>{Qa.map(a => <option key={a}>{a}</option>)}</select></label>
           )}
@@ -640,7 +664,7 @@ function ReportForm({ user, org, list, addReport, qpFloor, qpRoom }) {
               ))}
             </div>
           )}
-          <button className="btn p" style={{ marginTop: 14 }}>Submit report</button>
+          <button className="btn p" style={{ marginTop: 14 }} disabled={isOtherRoom}>Submit report</button>
         </form>
         <aside>
           <h2>What happens next</h2>

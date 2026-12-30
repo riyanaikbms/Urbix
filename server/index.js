@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
+const bcrypt = require('bcryptjs');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { Org, User, Report } = require('./models');
 const { initialOrgs, initialUsers, initialReports } = require('./seedData');
@@ -9,6 +10,14 @@ const { initialOrgs, initialUsers, initialReports } = require('./seedData');
 const app = express();
 app.use(cors());
 app.use(express.json());
+
+const normName = s => (s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+const isBcryptHash = s => typeof s === 'string' && /^\$2[aby]\$\d{2}\$/.test(s);
+const safeUser = u => {
+  const obj = u.toObject ? u.toObject() : { ...u };
+  delete obj.pw;
+  return obj;
+};
 
 // Cached MongoDB connection for Vercel Serverless + Local execution
 let isConnected = false;
@@ -21,12 +30,25 @@ async function connectDB() {
   const orgCount = await Org.countDocuments();
   if (orgCount === 0) {
     await Org.insertMany(initialOrgs);
-    await User.insertMany(initialUsers);
+    const hashedUsers = await Promise.all(
+      initialUsers.map(async u => ({ ...u, pw: await bcrypt.hash(u.pw, 10) }))
+    );
+    await User.insertMany(hashedUsers);
     await Report.insertMany(initialReports());
     console.log('Demo organizations, users, and reports seeded to MongoDB!');
   }
   for (const u of initialUsers) {
-    await User.updateOne({ email: u.email }, { $setOnInsert: u }, { upsert: true });
+    const exists = await User.findOne({ email: u.email });
+    if (!exists) {
+      await User.create({ ...u, pw: await bcrypt.hash(u.pw, 10) });
+    }
+  }
+  const allUsers = await User.find({});
+  for (const u of allUsers) {
+    if (u.pw && !isBcryptHash(u.pw)) {
+      u.pw = await bcrypt.hash(u.pw, 10);
+      await u.save();
+    }
   }
 }
 
@@ -45,11 +67,11 @@ app.use('/api', async (req, res, next) => {
 async function sendAlertEmail(toList, subject, text) {
   if (!process.env.BREVO_API_KEY) {
     console.log('BREVO_API_KEY missing; skipping external email send.');
-    return;
+    return false;
   }
 
   const recipients = toList.filter(e => e && !e.endsWith('@urbix.demo'));
-  if (!recipients.length) return;
+  if (!recipients.length) return false;
 
   const response = await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST',
@@ -74,6 +96,7 @@ async function sendAlertEmail(toList, subject, text) {
     throw new Error(`Brevo API error (${response.status}): ${errText}`);
   }
   console.log(`AI Alert Email sent via Brevo to: ${recipients.join(', ')}`);
+  return true;
 }
 
 const toTitleCase = str => (str || '').replace(/\b\w/g, c => c.toUpperCase());
@@ -150,43 +173,75 @@ app.put('/api/orgs/:id/occ', async (req, res) => {
 });
 
 app.post('/api/auth/login', async (req, res) => {
-  const { email, pw } = req.body;
-  const user = await User.findOne({ email: email.trim().toLowerCase(), pw });
-  if (!user) return res.status(401).json({ error: 'Incorrect email or password.' });
-  res.json(user);
+  try {
+    const { email, pw } = req.body;
+    if (!email || !pw) return res.status(401).json({ error: 'Incorrect email or password.' });
+    const user = await User.findOne({ email: email.trim().toLowerCase() });
+    if (!user || !user.pw) return res.status(401).json({ error: 'Incorrect email or password.' });
+
+    let ok = false;
+    if (isBcryptHash(user.pw)) {
+      ok = await bcrypt.compare(pw, user.pw);
+    } else if (user.pw === pw) {
+      user.pw = await bcrypt.hash(pw, 10);
+      await user.save();
+      ok = true;
+    }
+
+    if (!ok) return res.status(401).json({ error: 'Incorrect email or password.' });
+    res.json(safeUser(user));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.post('/api/auth/signup', async (req, res) => {
   try {
     const { name, email, pw, role, type, spaceName, floors, rooms, room, orgId } = req.body;
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanEmail = (email || '').trim().toLowerCase();
+    if (!cleanEmail || !pw || pw.length < 6) {
+      return res.status(400).json({ error: 'Enter a valid email and a password of at least 6 characters.' });
+    }
     const existing = await User.findOne({ email: cleanEmail });
     if (existing) return res.status(400).json({ error: 'An account with this email already exists.' });
 
-    let finalOrgId = orgId;
+    const cleanSpaceName = (spaceName || '').trim().replace(/\s+/g, ' ');
+    const normSpace = normName(cleanSpaceName);
+
+    let targetOrg = orgId ? await Org.findOne({ id: orgId }) : null;
+    if (!targetOrg && normSpace) {
+      const allOrgs = await Org.find({});
+      targetOrg = allOrgs.find(o => normName(o.name) === normSpace) || null;
+    }
+
+    let finalOrgId = targetOrg ? targetOrg.id : '';
     if (!finalOrgId) {
+      if (cleanSpaceName.length < 3) {
+        return res.status(400).json({ error: 'Enter a valid organization name.' });
+      }
       finalOrgId = 'o' + Date.now();
       await Org.create({
         id: finalOrgId,
-        name: spaceName.trim(),
+        name: cleanSpaceName,
         type,
-        floors: Number(floors),
-        rooms: Number(rooms),
+        floors: Number(floors) || 4,
+        rooms: Number(rooms) || 8,
         occ: {}
       });
     }
 
+    const hashedPw = await bcrypt.hash(pw, 10);
     const newUser = await User.create({
-      name: name.trim(),
+      name: (name || '').trim(),
       email: cleanEmail,
-      pw,
+      pw: hashedPw,
       role,
       org: finalOrgId,
-      room: role === 'occupant' ? room.trim() : ''
+      room: role === 'occupant' ? (room || '').trim() : ''
     });
 
     const orgs = await Org.find({});
-    res.json({ user: newUser, orgs });
+    res.json({ user: safeUser(newUser), orgs });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -218,8 +273,9 @@ app.post('/api/reports', async (req, res) => {
     const draftReport = { ...req.body, id: newId, t: now };
     const emailDraft = await generateReportEmail(draftReport, org || { name: 'Facility' }, primaryAdmin);
 
+    let emailSent = false;
     try {
-      await sendAlertEmail(recipientEmailsList, emailDraft.subject, emailDraft.body);
+      emailSent = await sendAlertEmail(recipientEmailsList, emailDraft.subject, emailDraft.body);
     } catch (mailErr) {
       console.error('Email dispatch warning:', mailErr.message);
     }
@@ -234,12 +290,15 @@ app.post('/api/reports', async (req, res) => {
         subject: emailDraft.subject,
         body: emailDraft.body,
         previewUrl: '',
-        sentAt: now
+        sentAt: emailSent ? now : null,
+        sent: emailSent
       },
       hist: [{
         s: 0,
         t: now,
-        note: `Report logged. AI notification email dispatched to ${primaryAdmin.name} (${recipientEmails}).`
+        note: emailSent
+          ? `Report logged. AI notification email sent to ${primaryAdmin.name} (${recipientEmails}).`
+          : `Report logged. Email draft prepared for ${primaryAdmin.name} (${recipientEmails}) (email not sent).`
       }]
     });
 
@@ -297,18 +356,18 @@ app.post('/api/ai/analyze', async (req, res) => {
   }
 
   let cat = 'general';
-  if (/fan|light|bulb|switch|power|socket|spark|projector|electric/.test(text)) cat = 'electrical';
-  else if (/wifi|internet|network|router|disconnect|lan/.test(text)) cat = 'wifi';
-  else if (/ac|air condition|cooling|hot/.test(text)) cat = 'ac';
-  else if (/washroom|toilet|bathroom|urinal/.test(text)) cat = 'washroom';
-  else if (/water|tap|leak|pipe|plumb|drain/.test(text)) cat = 'plumbing';
-  else if (/garbage|trash|bin|waste|smell/.test(text)) cat = 'garbage';
-  else if (/clean|sweep|mop|dirty|dust/.test(text)) cat = 'cleaning';
-  else if (/bed|chair|table|lock|cupboard|door|window/.test(text)) cat = 'furniture';
-  else if (/food|mess|canteen|dinner|lunch|rice|stale/.test(text)) cat = 'food';
-  else if (/room|book|occupan|allot/.test(text)) cat = 'occupancy';
+  if (/\b(fans?|lights?|bulbs?|switches?|switchboard|power|sockets?|sparks?|sparking|projectors?|electric\w*)\b/.test(text)) cat = 'electrical';
+  else if (/\b(wifi|wi-fi|internet|network\w*|routers?|disconnect\w*|lan)\b/.test(text)) cat = 'wifi';
+  else if (/\b(ac|a\/c|air condition\w*|cool\w*|hot)\b/.test(text)) cat = 'ac';
+  else if (/\b(washrooms?|toilets?|bathrooms?|urinals?)\b/.test(text)) cat = 'washroom';
+  else if (/\b(water|taps?|leaks?|leaking|leaked|leakage|pipes?|plumb\w*|drains?|draining|drained)\b/.test(text)) cat = 'plumbing';
+  else if (/\b(garbage|trash|bins?|waste|smells?|smelly|smelling)\b/.test(text)) cat = 'garbage';
+  else if (/\b(clean\w*|sweeps?|sweeping|mops?|mopping|mopped|dirty|dust|dusty)\b/.test(text)) cat = 'cleaning';
+  else if (/\b(beds?|chairs?|tables?|locks?|locked|locking|cupboards?|doors?|windows?)\b/.test(text)) cat = 'furniture';
+  else if (/\b(food|mess|canteens?|dinner|lunch|rice|stale)\b/.test(text)) cat = 'food';
+  else if (/\b(rooms?|books?|booked|booking|occupan\w*|allot\w*)\b/.test(text)) cat = 'occupancy';
 
-  const urgent = /spark|fire|shock|no water|overflow|sick|unwell|safety|emergency|danger/.test(text);
+  const urgent = /\b(sparks?|sparking|fire|shocks?|shocking|no water|overflow\w*|sick|unwell|safety|emergenc\w*|danger\w*)\b/.test(text);
   res.json({
     cat,
     urgent,

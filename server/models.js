@@ -41,7 +41,8 @@ const ReportSchema = new mongoose.Schema({
     subject: String,
     body: String,
     previewUrl: String,
-    sentAt: Number
+    sentAt: Number,
+    sent: { type: Boolean, default: false }
   }
 });
 

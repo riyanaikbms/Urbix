@@ -32,6 +32,7 @@ const jn = ['Reported', 'Assigned', 'In progress', 'Fixed', 'Closed'];
 const Po = { occupied: 'Occupied', vacant: 'Vacant', maint: 'Under maintenance' };
 
 const getAllowedCats = org => Object.keys(Qe).filter(k => !qe[org.type].skip.includes(k));
+const normName = s => (s || '').trim().replace(/\s+/g, ' ').toLowerCase();
 const roomNum = (f, r) => String(f * 100 + r);
 const floorRooms = (org, f) => Array.from({ length: org.rooms }, (_, i) => roomNum(f, i + 1));
 const locText = (r, org) => r.common ? `Floor ${r.floor}, ${r.area}` : `Floor ${r.floor}, ${qe[org.type].unit.toLowerCase()} ${r.room}`;
@@ -62,7 +63,12 @@ function AppProvider({ children }) {
   useEffect(() => {
     if (!user) { setReports([]); return; }
     localStorage.setItem('urbix_user', JSON.stringify(user));
-    axios.get(`${API}/reports/${user.org}`).then(res => setReports(res.data)).catch(console.error);
+    const fetchReports = () => {
+      axios.get(`${API}/reports/${user.org}`).then(res => setReports(res.data)).catch(console.error);
+    };
+    fetchReports();
+    const id = setInterval(fetchReports, 15000);
+    return () => clearInterval(id);
   }, [user]);
 
   useEffect(() => {
@@ -73,7 +79,7 @@ function AppProvider({ children }) {
 
   const org = user && orgs.find(o => o.id === user.org) || null;
   const staff = user?.role === 'staff';
-  const list = user ? reports.filter(r => staff || r.common || r.by === user.email) : [];
+  const list = user ? reports : [];
 
   const login = async (email, pw) => {
     try {
@@ -102,26 +108,41 @@ function AppProvider({ children }) {
   };
 
   const addReport = async data => {
-    const res = await axios.post(`${API}/reports`, {
-      ...data,
-      org: user.org,
-      by: user.email,
-      byName: user.name
-    });
-    setReports(prev => [res.data, ...prev]);
-    setToast(`Report ${res.data.id} submitted & AI email sent to admin`);
-    return res.data.id;
+    try {
+      const res = await axios.post(`${API}/reports`, {
+        ...data,
+        org: user.org,
+        by: user.email,
+        byName: user.name
+      });
+      setReports(prev => [res.data, ...prev]);
+      setToast(res.data.aiEmail?.sent
+        ? `Report ${res.data.id} submitted & AI email sent to admin`
+        : `Report ${res.data.id} submitted`);
+      return res.data.id;
+    } catch (err) {
+      setToast(err.response?.data?.error || 'Failed to submit report. Please try again.');
+      return null;
+    }
   };
 
   const vote = async id => {
-    const res = await axios.put(`${API}/reports/${id}/vote`, { email: user.email });
-    setReports(prev => prev.map(r => r.id === id ? res.data : r));
+    try {
+      const res = await axios.put(`${API}/reports/${id}/vote`, { email: user.email });
+      setReports(prev => prev.map(r => r.id === id ? res.data : r));
+    } catch (err) {
+      setToast(err.response?.data?.error || 'Failed to update vote. Please try again.');
+    }
   };
 
   const setStatus = async (id, status, note = '', assignee) => {
-    const res = await axios.put(`${API}/reports/${id}/status`, { status, note, assignee });
-    setReports(prev => prev.map(r => r.id === id ? res.data : r));
-    setToast(`${id} marked ${jn[status].toLowerCase()}`);
+    try {
+      const res = await axios.put(`${API}/reports/${id}/status`, { status, note, assignee });
+      setReports(prev => prev.map(r => r.id === id ? res.data : r));
+      setToast(`${id} marked ${jn[status].toLowerCase()}`);
+    } catch (err) {
+      setToast(err.response?.data?.error || 'Failed to update status. Please try again.');
+    }
   };
 
   const confirmFix = (id, ok) => {
@@ -129,8 +150,12 @@ function AppProvider({ children }) {
   };
 
   const setOcc = async (room, status) => {
-    const res = await axios.put(`${API}/orgs/${user.org}/occ`, { room, status });
-    setOrgs(prev => prev.map(o => o.id === user.org ? res.data : o));
+    try {
+      const res = await axios.put(`${API}/orgs/${user.org}/occ`, { room, status });
+      setOrgs(prev => prev.map(o => o.id === user.org ? res.data : o));
+    } catch (err) {
+      setToast(err.response?.data?.error || 'Failed to update occupancy. Please try again.');
+    }
   };
 
   return (
@@ -171,8 +196,8 @@ function AuthPage() {
   if (user) return <Navigate to="/" replace />;
 
   const set = k => e => setF({ ...f, [k]: e.target.value });
-  const g = f.spaceName.trim();
-  const foundOrg = orgs.find(o => o.name.toLowerCase() === g.toLowerCase());
+  const g = f.spaceName.trim().replace(/\s+/g, ' ');
+  const foundOrg = orgs.find(o => normName(o.name) === g.toLowerCase());
   const w = foundOrg ? foundOrg.type : f.type;
   const p = qe[w].noun;
   const d = qe[w].unit;
@@ -296,7 +321,7 @@ function IssueRow({ r }) {
       <div className="rr">
         <StatusBadge n={r.status} />
         {isOverdue(r) && <em className="od">Overdue</em>}
-        {r.common && <VoteBtn r={r} />}
+        <VoteBtn r={r} />
       </div>
     </div>
   );
@@ -354,11 +379,11 @@ function OverviewPage() {
 
   const mine = list.filter(r => r.by === user.email);
   const toConfirm = mine.filter(r => r.status === 3);
-  const shared = open.filter(r => r.common).sort((a, b) => b.voters.length - a.voters.length).slice(0, 4);
+  const shared = [...open].sort((a, b) => b.voters.length - a.voters.length).slice(0, 4);
   const stats = [
     ['Your open reports', mine.filter(r => r.status < 3).length],
     ['Waiting for your confirmation', toConfirm.length],
-    ['Open shared issues', open.filter(r => r.common).length]
+    ['Open issues', open.length]
   ];
 
   return (
@@ -376,22 +401,27 @@ function OverviewPage() {
       <div className="figs">{stats.map(([l, v]) => <div key={l}><b>{v}</b><span>{l}</span></div>)}</div>
       <div className="two">
         <section><h2>Your recent reports</h2>{mine.length ? [...mine].sort((a, b) => b.t - a.t).slice(0, 4).map(r => <IssueRow key={r.id} r={r} />) : <p className="empty">You have not reported anything yet. <Link to="/report">Report an issue</Link>.</p>}</section>
-        <section><h2>Shared issues that need support</h2>{shared.length ? shared.map(r => <IssueRow key={r.id} r={r} />) : <p className="empty">No open shared issues.</p>}</section>
+        <section><h2>Issues that need support</h2>{shared.length ? shared.map(r => <IssueRow key={r.id} r={r} />) : <p className="empty">No open issues.</p>}</section>
       </div>
     </>
   );
 }
 
 function ReportPage() {
-  const { user, org, addReport } = useApp();
-  const nav = useNavigate();
+  const { user, org, staff, addReport } = useApp();
+  if (staff) return <Navigate to="/" replace />;
   if (!org) return null;
+  return <ReportForm key={org.id} user={user} org={org} addReport={addReport} />;
+}
 
+function ReportForm({ user, org, addReport }) {
+  const nav = useNavigate();
   const unit = qe[org.type].unit;
-  const validRoom = user.room && floorRooms(org, Math.floor(+user.room / 100)).includes(user.room);
+  const fl = user.room ? Math.floor(+user.room / 100) : 0;
+  const validRoom = fl >= 1 && fl <= org.floors && floorRooms(org, fl).includes(user.room);
   const [f, setF] = useState({
     cat: getAllowedCats(org)[0], title: '', desc: '',
-    floor: validRoom ? Math.floor(+user.room / 100) : 1,
+    floor: validRoom ? fl : 1,
     mode: 'room', room: validRoom ? user.room : roomNum(1, 1), area: Qa[0], urgent: false
   });
   const [err, setErr] = useState({});
@@ -429,7 +459,7 @@ function ReportPage() {
       cat: f.cat, title: f.title.trim(), desc: f.desc.trim(), floor: f.floor, urgent: f.urgent,
       common: f.mode === 'area', room: f.mode === 'room' ? f.room : '', area: f.mode === 'area' ? f.area : ''
     });
-    nav(`/issues/${id}`);
+    if (id) nav(`/issues/${id}`);
   };
 
   return (
@@ -469,9 +499,9 @@ function ReportPage() {
           <h2>What happens next</h2>
           <ol style={{ paddingLeft: 18, margin: '12px 0' }}>
             <li>The report gets an ID you can track in MongoDB.</li>
-            <li style={{ marginTop: 8 }}>AI drafts and dispatches an alert email to the facility administrator.</li>
+            <li style={{ marginTop: 8 }}>AI drafts an alert email for the facility administrator (sent when email is configured).</li>
             <li style={{ marginTop: 8 }}>It goes to the <b>{Qe[f.cat][1]}</b> team.</li>
-            <li style={{ marginTop: 8 }}>{f.mode === 'room' ? 'Only you and the facility team can see this report.' : `Everyone in ${org.name} can see this report and add a "me too".`}</li>
+            <li style={{ marginTop: 8 }}>{`Everyone in ${org.name} can see this report and add a "me too".`}</li>
             <li style={{ marginTop: 8 }}>When it is marked fixed, you confirm that it is really resolved.</li>
           </ol>
         </aside>
@@ -506,7 +536,7 @@ function IssuesPage() {
   return (
     <>
       <div className="ph">
-        <div><h1>Issues</h1><p className="mut">Your reports and the common-area issues in {org.name}.</p></div>
+        <div><h1>Issues</h1><p className="mut">All room and common-area issues in {org.name}.</p></div>
         <form className="trk" onSubmit={track}>
           <input value={trk} onChange={e => { setTrk(e.target.value); setTrkErr(''); }} placeholder="Track by ID, e.g. UX-1001" />
           <button className="btn">Track</button>
@@ -571,14 +601,14 @@ function IssueDetailPage() {
             <dt>Assigned to</dt><dd>{r.assignee || 'Not assigned yet'}</dd>
             <dt>Reported by</dt><dd>{r.byName}</dd>
             <dt>Reported on</dt><dd>{fmtDate(r.t)}{isOverdue(r) && <em className="od">Overdue</em>}</dd>
-            <dt>Visibility</dt><dd>{r.common ? 'Everyone in this space' : 'Reporter and facility team only'}</dd>
+            <dt>Visibility</dt><dd>Everyone in this space</dd>
           </dl>
           <p>{r.desc}</p>
-          {r.common && <VoteBtn r={r} />}
-          {r.aiEmail?.subject && (
+          <VoteBtn r={r} />
+          {staff && r.aiEmail?.subject && (
             <div className="ai-box" style={{ flexDirection: 'column', alignItems: 'flex-start', marginTop: 18 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center', gap: 8 }}>
-                <b>AI Email Sent to Admin ({r.aiEmail.to})</b>
+                <b>{r.aiEmail.sent ? `AI Email Sent to Admin (${r.aiEmail.to})` : `AI Email Draft for Admin (${r.aiEmail.to}) — not sent`}</b>
                 {r.aiEmail.previewUrl && (
                   <a className="btn" href={r.aiEmail.previewUrl} target="_blank" rel="noreferrer">Open Email Preview</a>
                 )}
@@ -609,11 +639,12 @@ function IssueDetailPage() {
 }
 
 function ManagePage() {
-  const { org, list, setStatus } = useApp();
+  const { org, staff, list, setStatus } = useApp();
   const [q, setQ] = useState('');
   const [fl, setFl] = useState('');
   const [cat, setCat] = useState('');
   const [st, setSt] = useState('');
+  if (!staff) return <Navigate to="/" replace />;
   if (!org) return null;
 
   const filtered = list
@@ -645,9 +676,10 @@ function ManagePage() {
 }
 
 function FloorPage() {
-  const { org, list, setOcc } = useApp();
+  const { org, staff, list, setOcc } = useApp();
   const [fl, setFl] = useState(1);
   const [sel, setSel] = useState(null);
+  if (!staff) return <Navigate to="/" replace />;
   if (!org) return null;
 
   const unit = qe[org.type].unit;

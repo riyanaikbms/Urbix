@@ -223,7 +223,9 @@ const DEMOS = [
   ['College student', 'college.student@urbix.demo'],
   ['College admin', 'college@urbix.demo'],
   ['Apartment resident', 'flat@urbix.demo'],
-  ['Apartment manager', 'manager@urbix.demo']
+  ['Apartment manager', 'manager@urbix.demo'],
+  ['Office employee', 'employee@urbix.demo'],
+  ['Office admin', 'office@urbix.demo']
 ];
 
 function AuthPage() {

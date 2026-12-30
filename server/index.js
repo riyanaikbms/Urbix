@@ -54,10 +54,19 @@ async function connectDB() {
     await Report.insertMany(initialReports());
     console.log('Demo organizations, users, and reports seeded to MongoDB!');
   }
+  for (const o of initialOrgs) {
+    await Org.updateOne({ id: o.id }, { $setOnInsert: o }, { upsert: true });
+  }
   for (const u of initialUsers) {
     const exists = await User.findOne({ email: u.email });
     if (!exists) {
       await User.create({ ...u, pw: await bcrypt.hash(u.pw, 10) });
+    }
+  }
+  if ((await Report.countDocuments({ org: 'o5' })) === 0) {
+    const officeReports = initialReports().filter(r => r.org === 'o5');
+    for (const r of officeReports) {
+      await Report.updateOne({ id: r.id }, { $setOnInsert: r }, { upsert: true });
     }
   }
   const allUsers = await User.find({});

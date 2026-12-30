@@ -31,7 +31,8 @@ const initialOrgs = [
   { id: 'o1', name: 'Sahyadri Boys Hostel', type: 'hostel', floors: 4, rooms: 8, occ: { 105: 'vacant', 206: 'vacant', 308: 'maint', 402: 'vacant' } },
   { id: 'o2', name: 'Lotus General Hospital', type: 'hospital', floors: 3, rooms: 6, occ: { 103: 'vacant', 204: 'maint', 302: 'vacant' } },
   { id: 'o3', name: 'Greenfield Institute of Technology', type: 'college', floors: 4, rooms: 8, occ: { 108: 'vacant', 305: 'maint' } },
-  { id: 'o4', name: 'Palm Residency', type: 'apartment', floors: 5, rooms: 4, occ: { 504: 'vacant' } }
+  { id: 'o4', name: 'Palm Residency', type: 'apartment', floors: 5, rooms: 4, occ: { 504: 'vacant' } },
+  { id: 'o5', name: 'Vertex Tech Park', type: 'office', floors: 4, rooms: 6, occ: { 104: 'vacant', 302: 'maint' } }
 ];
 
 const initialUsers = [
@@ -42,7 +43,9 @@ const initialUsers = [
   { name: 'Ananya Rao', email: 'college.student@urbix.demo', pw: 'urbix123', role: 'occupant', org: 'o3', room: '204' },
   { name: 'College Admin', email: 'college@urbix.demo', pw: 'urbix123', role: 'staff', org: 'o3', room: '' },
   { name: 'Kavya Nair', email: 'flat@urbix.demo', pw: 'urbix123', role: 'occupant', org: 'o4', room: '302' },
-  { name: 'Apartment Manager', email: 'manager@urbix.demo', pw: 'urbix123', role: 'staff', org: 'o4', room: '' }
+  { name: 'Apartment Manager', email: 'manager@urbix.demo', pw: 'urbix123', role: 'staff', org: 'o4', room: '' },
+  { name: 'Rohan Desai', email: 'employee@urbix.demo', pw: 'urbix123', role: 'occupant', org: 'o5', room: '203' },
+  { name: 'Office Admin', email: 'office@urbix.demo', pw: 'urbix123', role: 'staff', org: 'o5', room: '' }
 ];
 
 const initialReports = () => [
@@ -56,7 +59,8 @@ const initialReports = () => [
   makeReport(1008, { org: 'o1', cat: 'electrical', title: 'Bulb flickering over the study desk', desc: 'The bulb above the desk flickers and sometimes goes off completely.', floor: 3, room: '304', who: ['student@urbix.demo', 'Arjun Kumar'], age: 72, st: 3, assignee: 'Suresh (electrician)', notes: ['', 'Assigned to Suresh (electrician).', 'Bulb and holder being replaced.', 'Bulb and holder replaced.'] }),
   makeReport(1009, { org: 'o2', cat: 'ac', title: 'Ward AC not cooling', desc: 'The AC in the ward is running but not cooling. Patients are uncomfortable.', floor: 2, room: '205', urgent: true, who: ['seed-n', 'Nurse Priya'], age: 30, st: 2, assignee: 'Maintenance team', notes: ['', 'Assigned to the maintenance team.', 'Gas refill scheduled.'] }),
   makeReport(1012, { org: 'o3', cat: 'wifi', title: 'Wifi down in the computer lab', desc: 'The lab network has been unreachable since morning, so practical sessions cannot run.', floor: 2, room: '204', who: ['seed-l', 'Prof. Lakshmi'], age: 6, st: 1, notes: ['', 'Assigned to the IT team.'] }),
-  makeReport(1017, { org: 'o4', cat: 'plumbing', title: 'Water leaking from the ceiling', desc: 'Water is dripping from the ceiling of the bathroom. It seems to come from the flat above.', floor: 3, room: '302', who: ['flat@urbix.demo', 'Kavya Nair'], age: 20, st: 1, assignee: 'Plumber Mohan', notes: ['', 'Assigned to Plumber Mohan.'] })
+  makeReport(1017, { org: 'o4', cat: 'plumbing', title: 'Water leaking from the ceiling', desc: 'Water is dripping from the ceiling of the bathroom. It seems to come from the flat above.', floor: 3, room: '302', who: ['flat@urbix.demo', 'Kavya Nair'], age: 20, st: 1, assignee: 'Plumber Mohan', notes: ['', 'Assigned to Plumber Mohan.'] }),
+  makeReport(1018, { org: 'o5', cat: 'ac', title: 'AC blowing warm air in cabin', desc: 'The air conditioner in cabin 203 has been blowing warm air since morning and the team cannot work comfortably.', floor: 2, room: '203', who: ['employee@urbix.demo', 'Rohan Desai'], age: 12, st: 1, assignee: 'HVAC team', notes: ['', 'Assigned to the HVAC team.'] })
 ];
 
 module.exports = { initialOrgs, initialUsers, initialReports };

@@ -534,12 +534,27 @@ function OverviewPage() {
 }
 
 function ReportPage() {
-  const { user, org, staff, list, addReport } = useApp();
+  const { user, org, orgs, staff, list, addReport, logout } = useApp();
   const [searchParams] = useSearchParams();
-  if (staff) return <Navigate to="/" replace />;
   if (!org) return null;
+  const qpOrg = (searchParams.get('org') || '').trim();
   const qpFloor = searchParams.get('floor') || '';
   const qpRoom = searchParams.get('room') || '';
+  if (qpOrg && qpOrg !== org.id) {
+    const targetOrg = orgs.find(o => o.id === qpOrg);
+    return (
+      <div className="note" style={{ marginTop: 12 }}>
+        <b>Wrong organization</b>
+        <p style={{ margin: '6px 0 12px' }}>
+          This QR code is for <b>{targetOrg ? targetOrg.name : 'another organization'}</b>, but you are signed in to <b>{org.name}</b>.
+        </p>
+        <button type="button" className="btn p" onClick={logout}>
+          Sign out &amp; switch account
+        </button>
+      </div>
+    );
+  }
+  if (staff) return <Navigate to="/" replace />;
   return <ReportForm key={`${org.id}-${qpFloor}-${qpRoom}`} user={user} org={org} list={list} addReport={addReport} qpFloor={qpFloor} qpRoom={qpRoom} />;
 }
 
@@ -852,7 +867,7 @@ function FloorPage() {
   const [sel, setSel] = useState(null);
   const [qr, setQr] = useState({ url: '', src: '' });
 
-  const qrUrl = sel ? `${window.location.origin}/report?floor=${fl}&room=${encodeURIComponent(sel)}` : '';
+  const qrUrl = (org && sel) ? `${window.location.origin}/report?org=${encodeURIComponent(org.id)}&floor=${fl}&room=${encodeURIComponent(sel)}` : '';
   useEffect(() => {
     if (!staff || !qrUrl) return;
     let active = true;
